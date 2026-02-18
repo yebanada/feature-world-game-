@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Feature World: Random Chaos Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; touch-action: none; font-family: 'Courier New', Courier, monospace; }
+        #canvas-container { width: 100vw; height: 100vh; position: absolute; top: 0; left: 0; z-index: 1; }
+        .ui-layer { position: absolute; z-index: 10; pointer-events: none; width: 100%; height: 100%; }
+        .pointer-events-auto { pointer-events: auto; }
+        
+        .d-pad-btn {
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(4px);
+            border: 2px solid rgba(255, 255, 255, 0.3);
+            color: white;
+            border-radius: 12px;
+            transition: all 0.1s;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.5rem;
+            user-select: none;
+        }
+        .d-pad-btn:active {
+            background: rgba(255, 255, 255, 0.3);
+            transform: scale(0.95);
+            box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+        }
+
+        .jump-btn {
+            background: rgba(255, 100, 100, 0.2);
+            backdrop-filter: blur(4px);
+            border: 2px solid rgba(255, 100, 100, 0.5);
+            color: white;
+            border-radius: 50%;
+            width: 80px;
+            height: 80px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            font-size: 1.2rem;
+            box-shadow: 0 4px 15px rgba(255, 0, 0, 0.2);
+            transition: all 0.1s;
+            user-select: none;
+        }
+        .jump-btn:active {
+            background: rgba(255, 100, 100, 0.4);
+            transform: scale(0.95);
+        }
+
+        #notification-area {
+            position: absolute;
+            top: 10%;
+            left: 50%;
+            transform: translateX(-50%);
+            text-align: center;
+            width: 80%;
+            max-width: 400px;
+        }
+        .toast {
+            background: rgba(0, 0, 0, 0.7);
+            color: #fff;
+            padding: 12px 24px;
+            border-radius: 30px;
+            margin-bottom: 10px;
+            font-weight: bold;
+            border: 1px solid rgba(255,255,255,0.2);
+            opacity: 0;
+            transform: translateY(-20px);
+            transition: opacity 0.3s, transform 0.3s;
+            text-shadow: 0 0 10px currentColor;
+        }
+        .toast.show {
+            opacity: 1;
+            transform: translateY(0);
+        }
+        
+        .scanlines {
+            background: linear-gradient(
+                to bottom,
+                rgba(255,255,255,0),
+                rgba(255,255,255,0) 50%,
+                rgba(0,0,0,0.1) 50%,
+                rgba(0,0,0,0.1)
+            );
+            background-size: 100% 4px;
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            pointer-events: none;
+            z-index: 5;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/simplex-noise/2.4.0/simplex-noise.min.js"></script>
+</head>
+<body>
+    <div id="canvas-container"></div>
+    <div class="scanlines"></div>
+
+    <div class="ui-layer flex flex-col justify-between p-6">
+        <div id="notification-area"></div>
+
+        <div class="flex justify-between items-end w-full mt-auto">
+            <div class="grid grid-cols-3 gap-2 pointer-events-auto pb-4 pl-2">
+                <div></div>
+                <button class="d-pad-btn w-16 h-16" id="btn-up">▲</button>
+                <div></div>
+                <button class="d-pad-btn w-16 h-16" id="btn-left">◀</button>
+                <button class="d-pad-btn w-16 h-16" id="btn-down">▼</button>
+                <button class="d-pad-btn w-16 h-16" id="btn-right">▶</button>
+            </div>
+
+            <div class="pointer-events-auto pb-4 pr-4">
+                <button class="jump-btn" id="btn-jump">JUMP</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const CONFIG = {
+            worldSize: 200,
+            terrainRes: 100,
+            speed: 0.2,
+            jumpForce: 0.4,
+            gravity: 0.015,
+            colors: [0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0xff00ff, 0x00ffff, 0xffa500]
+        };
+
+        const state = {
+            keys: { up: false, down: false, left: false, right: false, jump: false },
+            player: {
+                x: 0, y: 10, z: 0,
+                vx: 0, vy: 0, vz: 0,
+                speed: CONFIG.speed,
+                isGrounded: false,
+                invisible: false,
+                speedBoostTimer: 0
+            },
+            objects: [],
+            lastTime: 0
+        };
+
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        scene.fog = new THREE.Fog(0x87CEEB, 20, 80);
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 15, 30);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        container.appendChild(renderer.domElement);
+
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(50, 100, 50);
+        dirLight.castShadow = true;
+        dirLight.shadow.camera.left = -50;
+        dirLight.shadow.camera.right = 50;
+        dirLight.shadow.camera.top = 50;
+        dirLight.shadow.camera.bottom = -50;
+        dirLight.shadow.mapSize.width = 2048;
+        dirLight.shadow.mapSize.height = 2048;
+        scene.add(dirLight);
+
+        const simplex = new SimplexNoise();
+        const terrainGeo = new THREE.PlaneGeometry(CONFIG.worldSize, CONFIG.worldSize, CONFIG.terrainRes, CONFIG.terrainRes);
+        terrainGeo.rotateX(-Math.PI / 2);
+
+        const posAttribute = terrainGeo.attributes.position;
+        const colors = [];
+        const colorObj = new THREE.Color();
+
+        for (let i = 0; i < posAttribute.count; i++) {
+            const x = posAttribute.getX(i);
+            const z = posAttribute.getZ(i);
+            let y = simplex.noise2D(x * 0.02, z * 0.02) * 4;
+            y += simplex.noise2D(x * 0.1, z * 0.1) * 1;
+            posAttribute.setY(i, y);
+
+            if (y < -1) colorObj.setHex(0xE6C288);
+            else if (y < 3) colorObj.setHex(0x567d46);
+            else if (y < 6) colorObj.setHex(0x8B4513);
+            else colorObj.setHex(0xFFFFFF);
+
+            colors.push(colorObj.r, colorObj.g, colorObj.b);
+        }
+
+        terrainGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+        terrainGeo.computeVertexNormals();
+
+        const terrainMat = new THREE.MeshStandardMaterial({ 
+            vertexColors: true,
+            roughness: 0.8,
+            flatShading: true
+        });
+        const terrain = new THREE.Mesh(terrainGeo, terrainMat);
+        terrain.receiveShadow = true;
+        scene.add(terrain);
+
+        function createClouds() {
+            const cloudGeo = new THREE.SphereGeometry(1, 8, 8);
+            const cloudMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 });
+            
+            for(let i=0; i<20; i++) {
+                const cloudGroup = new THREE.Group();
+                const scale = 2 + Math.random() * 3;
+                
+                for(let j=0; j<5; j++) {
+                    const puff = new THREE.Mesh(cloudGeo, cloudMat);
+                    puff.position.set(
+                        (Math.random() - 0.5) * 3,
+                        (Math.random() - 0.5) * 1,
+                        (Math.random() - 0.5) * 2
+                    );
+                    puff.scale.setScalar(1 + Math.random());
+                    cloudGroup.add(puff);
+                }
+                
+                cloudGroup.position.set(
+                    (Math.random() - 0.5) * CONFIG.worldSize * 0.8,
+                    15 + Math.random() * 10,
+                    (Math.random() - 0.5) * CONFIG.worldSize * 0.8
+                );
+                cloudGroup.scale.setScalar(scale);
+                scene.add(cloudGroup);
+            }
+        }
+        createClouds();
+
+        const charGroup = new THREE.Group();
+        
+        const bodyGeo = new THREE.BoxGeometry(1, 1.5, 0.8);
+        const bodyMat = new THREE.MeshStandardMaterial({ color: 0x8B4513 });
+        const body = new THREE.Mesh(bodyGeo, bodyMat);
+        body.position.y = 0.75;
+        body.castShadow = true;
+        charGroup.add(body);
+
+        const headGeo = new THREE.BoxGeometry(0.8, 0.8, 0.8);
+        const headMat = new THREE.MeshStandardMaterial({ color: 0x00FF00 });
+        const head = new THREE.Mesh(headGeo, headMat);
+        head.position.y = 1.9;
+        head.castShadow = true;
+        charGroup.add(head);
+
+        const eyeGeo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+        const eyeMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+        const leftEye = new THREE.Mesh(eyeGeo, eyeMat);
+        leftEye.position.set(-0.2, 2, 0.4);
+        const rightEye = new THREE.Mesh(eyeGeo, eyeMat);
+        rightEye.position.set(0.2, 2, 0.4);
+        charGroup.add(leftEye);
+        charGroup.add(rightEye);
+
+        scene.add(charGroup);
+
+        function spawnChaosObjects() {
+            const geometries = [
+                new THREE.BoxGeometry(1, 1, 1),
+                new THREE.SphereGeometry(0.6, 16, 16),
+                new THREE.ConeGeometry(0.6, 1.2, 16),
+                new THREE.TorusGeometry(0.5, 0.2, 8, 20)
+            ];
+
+            for (let i = 0; i < 40; i++) {
+                const geo = geometries[Math.floor(Math.random() * geometries.length)];
+                const color = CONFIG.colors[Math.floor(Math.random() * CONFIG.colors.length)];
+                const mat = new THREE.MeshStandardMaterial({ 
+                    color: color, 
+                    emissive: color,
+                    emissiveIntensity: 0.5,
+                    transparent: true,
+                    opacity: 0.9
+                });
+                
+                const mesh = new THREE.Mesh(geo, mat);
+                const x = (Math.random() - 0.5) * CONFIG.worldSize * 0.8;
+                const z = (Math.random() - 0.5) * CONFIG.worldSize * 0.8;
+                const y = getTerrainHeight(x, z) + 1 + Math.random() * 2;
+                
+                mesh.position.set(x, y, z);
+                mesh.rotation.set(Math.random()*Math.PI, Math.random()*Math.PI, Math.random()*Math.PI);
+                
+                const effects = ['speed', 'slow', 'invisible', 'jump', 'spin'];
+                mesh.userData = { 
+                    effect: effects[Math.floor(Math.random() * effects.length)],
+                    rotSpeed: { x: Math.random()*0.05, y: Math.random()*0.05 }
+                };
+                
+                scene.add(mesh);
+                state.objects.push(mesh);
+            }
+        }
+        spawnChaosObjects();
+
+        function getTerrainHeight(x, z) {
+            let y = simplex.noise2D(x * 0.02, z * 0.02) * 4;
+            y += simplex.noise2D(x * 0.1, z * 0.1) * 1;
+            return y;
+        }
+
+        function showNotification(text, color = '#ffffff') {
+            const container = document.getElementById('notification-area');
+            const toast = document.createElement('div');
+            toast.className = 'toast';
+            toast.innerText = text;
+            toast.style.borderColor = color;
+            toast.style.color = color;
+            toast.style.boxShadow = `0 0 15px ${color}`;
+            
+            container.appendChild(toast);
+            void toast.offsetWidth;
+            toast.classList.add('show');
+
+            setTimeout(() => {
+                toast.classList.remove('show');
+                setTimeout(() => toast.remove(), 300);
+            }, 2000);
+        }
+
+        const btnMap = {
+            'btn-up': 'up', 'btn-down': 'down', 
+            'btn-left': 'left', 'btn-right': 'right', 
+            'btn-jump': 'jump'
+        };
+
+        Object.keys(btnMap).forEach(id => {
+            const btn = document.getElementById(id);
+            const key = btnMap[id];
+            
+            const start = (e) => { e.preventDefault(); state.keys[key] = true; };
+            const end = (e) => { e.preventDefault(); state.keys[key] = false; };
+            
+            btn.addEventListener('mousedown', start);
+            btn.addEventListener('mouseup', end);
+            btn.addEventListener('mouseleave', end);
+            btn.addEventListener('touchstart', start);
+            btn.addEventListener('touchend', end);
+        });
+
+        window.addEventListener('keydown', (e) => {
+            if(e.key === 'ArrowUp' || e.key === 'w') state.keys.up = true;
+            if(e.key === 'ArrowDown' || e.key === 's') state.keys.down = true;
+            if(e.key === 'ArrowLeft' || e.key === 'a') state.keys.left = true;
+            if(e.key === 'ArrowRight' || e.key === 'd') state.keys.right = true;
+            if(e.key === ' ' || e.key === 'ArrowUp') state.keys.jump = true;
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if(e.key === 'ArrowUp' || e.key === 'w') state.keys.up = false;
+            if(e.key === 'ArrowDown' || e.key === 's') state.keys.down = false;
+            if(e.key === 'ArrowLeft' || e.key === 'a') state.keys.left = false;
+            if(e.key === 'ArrowRight' || e.key === 'd') state.keys.right = false;
+            if(e.key === ' ' || e.key === 'ArrowUp') state.keys.jump = false;
+        });
+
+        function updatePhysics() {
+            let dx = 0;
+            let dz = 0;
+            
+            if (state.keys.up) dz -= 1;
+            if (state.keys.down) dz += 1;
+            if (state.keys.left) dx -= 1;
+            if (state.keys.right) dx += 1;
+
+            if (dx !== 0 || dz !== 0) {
+                const len = Math.sqrt(dx*dx + dz*dz);
+                dx /= len;
+                dz /= len;
+            }
+
+            let currentSpeed = state.player.speed;
+            if (state.player.speedBoostTimer > 0) {
+                currentSpeed *= (state.player.speedBoostTimer > 0 ? 2 : 0.5);
+                state.player.speedBoostTimer--;
+            }
+
+            state.player.vx = dx * currentSpeed;
+            state.player.vz = dz * currentSpeed;
+
+            state.player.x += state.player.vx;
+            state.player.z += state.player.vz;
+
+            const groundHeight = getTerrainHeight(state.player.x, state.player.z);
+            
+            if (state.keys.jump && state.player.isGrounded) {
+                state.player.vy = CONFIG.jumpForce;
+                state.player.isGrounded = false;
+            }
+
+            state.player.vy -= CONFIG.gravity;
+            state.player.y += state.player.vy;
+
+            if (state.player.y < groundHeight + 1.5) {
+                state.player.y = groundHeight + 1.5;
+                state.player.vy = 0;
+                state.player.isGrounded = true;
+            }
+
+            const limit = CONFIG.worldSize / 2 - 2;
+            state.player.x = Math.max(-limit, Math.min(limit, state.player.x));
+            state.player.z = Math.max(-limit, Math.min(limit, state.player.z));
+
+            charGroup.position.set(state.player.x, state.player.y - 1.5, state.player.z);
+            
+            if (dx !== 0 || dz !== 0) {
+                const targetRot = Math.atan2(dx, dz);
+                let rotDiff = targetRot - charGroup.rotation.y;
+                while (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
+                while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
+                charGroup.rotation.y += rotDiff * 0.2;
+            }
+
+            if (state.player.isGrounded && (dx !== 0 || dz !== 0)) {
+                const time = Date.now() * 0.01;
+                charGroup.position.y += Math.sin(time) * 0.1;
+                charGroup.rotation.z = Math.sin(time) * 0.05;
+            } else {
+                charGroup.rotation.z = 0;
+            }
+
+            if (state.player.invisible) {
+                charGroup.traverse((child) => {
+                    if (child.isMesh) {
+                        child.material.transparent = true;
+                        child.material.opacity = 0.3;
+                    }
+                });
+            } else {
+                charGroup.traverse((child) => {
+                    if (child.isMesh && child.material.opacity !== 1) {
+                        child.material.transparent = false;
+                        child.material.opacity = 1;
+                    }
+                });
+            }
+
+            const camOffset = new THREE.Vector3(0, 10, 20);
+            camOffset.applyAxisAngle(new THREE.Vector3(0, 1, 0), charGroup.rotation.y);
+            const targetCamPos = new THREE.Vector3(state.player.x, state.player.y + 5, state.player.z).add(camOffset);
+            
+            camera.position.lerp(targetCamPos, 0.1);
+            camera.lookAt(state.player.x, state.player.y + 2, state.player.z);
+        }
+
+        function updateObjects() {
+            state.objects.forEach((obj, index) => {
+                obj.rotation.x += obj.userData.rotSpeed.x;
+                obj.rotation.y += obj.userData.rotSpeed.y;
+                obj.position.y += Math.sin(Date.now() * 0.002 + index) * 0.02;
+
+                const dist = obj.position.distanceTo(charGroup.position);
+                if (dist < 2) {
+                    triggerEffect(obj.userData.effect);
+                    scene.remove(obj);
+                    state.objects.splice(index, 1);
+                }
+            });
+        }
+
+        function triggerEffect(type) {
+            switch(type) {
+                case 'speed':
+                    state.player.speedBoostTimer = 300;
+                    showNotification("SPEED BOOST!", "#ffff00");
+                    break;
+                case 'slow':
+                    state.player.speedBoostTimer = -300;
+                    showNotification("SLOW DOWN...", "#ff0000");
+                    break;
+                case 'invisible':
+                    state.player.invisible = true;
+                    showNotification("INVISIBLE!", "#00ffff");
+                    setTimeout(() => { state.player.invisible = false; }, 5000);
+                    break;
+                case 'jump':
+                    state.player.vy = CONFIG.jumpForce * 2;
+                    showNotification("SUPER JUMP!", "#00ff00");
+                    break;
+                case 'spin':
+                    showNotification("WOAH! DIZZY!", "#ff00ff");
+                    const spinInterval = setInterval(() => {
+                        charGroup.rotation.y += 0.5;
+                    }, 16);
+                    setTimeout(() => clearInterval(spinInterval), 1000);
+                    break;
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            updatePhysics();
+            updateObjects();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+<
